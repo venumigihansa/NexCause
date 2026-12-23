@@ -20,6 +20,7 @@ app_version() {
 
 charts=(
   "$ROOT/deployments/Chart.yaml"
+  "$ROOT/deployments/charts/frontend/Chart.yaml"
   "$ROOT/deployments/charts/deployment-manager/Chart.yaml"
   "$ROOT/deployments/charts/rca-agent/Chart.yaml"
   "$ROOT/deployments/charts/mcp-server/Chart.yaml"
@@ -29,6 +30,7 @@ charts=(
 
 application_charts=(
   "$ROOT/deployments/Chart.yaml"
+  "$ROOT/deployments/charts/frontend/Chart.yaml"
   "$ROOT/deployments/charts/deployment-manager/Chart.yaml"
   "$ROOT/deployments/charts/rca-agent/Chart.yaml"
   "$ROOT/deployments/charts/mcp-server/Chart.yaml"
@@ -51,8 +53,8 @@ for chart in "${application_charts[@]}"; do
 done
 
 actual_image_tags="$(grep -Ec 'tag: "?'"$VERSION"'"?$' "$ROOT/deployments/values.yaml")"
-[[ "$actual_image_tags" -eq 3 ]] || {
-  echo "error: expected three platform image tags for $VERSION, found $actual_image_tags" >&2
+[[ "$actual_image_tags" -eq 4 ]] || {
+  echo "error: expected four platform image tags for $VERSION, found $actual_image_tags" >&2
   exit 1
 }
 

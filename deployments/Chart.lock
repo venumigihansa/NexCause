@@ -1,22 +1,22 @@
 dependencies:
 - name: frontend
   repository: file://charts/frontend
-  version: 0.1.3
+  version: 0.1.4
 - name: deployment-manager
   repository: file://charts/deployment-manager
-  version: 0.1.3
+  version: 0.1.4
 - name: rca-agent
   repository: file://charts/rca-agent
-  version: 0.1.3
+  version: 0.1.4
 - name: mcp-server
   repository: file://charts/mcp-server
-  version: 0.1.3
+  version: 0.1.4
 - name: postgres
   repository: file://charts/postgres
-  version: 0.1.3
+  version: 0.1.4
 - name: registry
   repository: file://charts/registry
-  version: 0.1.3
+  version: 0.1.4
 - name: prometheus
   repository: https://prometheus-community.github.io/helm-charts
   version: 29.17.0
@@ -29,5 +29,5 @@ dependencies:
 - name: opentelemetry-collector
   repository: https://open-telemetry.github.io/opentelemetry-helm-charts
   version: 0.165.0
-digest: sha256:36bfebc2bc637cc5177e8dd37e288dff9aa7e76a46267cb81182dac169ea84fc
-generated: "2026-08-02T14:27:31.12585+05:30"
+digest: sha256:1a2ba11914382f6ed60ab160af93a1afb91650d3c55d24f5775e885d1861b87d
+generated: "2026-12-23T12:43:39.375803+05:30"
