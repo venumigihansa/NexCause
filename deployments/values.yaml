@@ -217,7 +217,9 @@ opentelemetry-collector:
       k8sattributes: {}
     exporters:
       otlp/tempo: { endpoint: rca-observability-tempo:4317, tls: { insecure: true } }
-      prometheus: { endpoint: '${env:MY_POD_IP}:8889' }
+      # Resource attributes such as deployment.id become metric labels
+      # (deployment_id), which the console and RCA queries filter on.
+      prometheus: { endpoint: '${env:MY_POD_IP}:8889', resource_to_telemetry_conversion: { enabled: true } }
       otlphttp/loki: { endpoint: http://rca-observability-loki:3100/otlp }
     service:
       pipelines:

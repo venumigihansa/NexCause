@@ -9,7 +9,9 @@ data:
   RCA_MCP_SERVER_URL: {{ printf "http://%s-mcp-server/mcp" .Release.Name | quote }}
   RCA_AGENT_SERVICE_URL: {{ printf "http://%s-rca-agent" .Release.Name | quote }}
   {{- if .Values.global.observability.enabled }}
-  OTEL_EXPORTER_OTLP_ENDPOINT: "http://rca-observability-otel:4318"
+  # Injected into managed apps, which run in their own workspace namespaces,
+  # so the collector must be addressed by its fully qualified service name.
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ printf "http://rca-observability-otel.%s.svc.cluster.local:4318" .Release.Namespace | quote }}
   OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"
   PROMETHEUS_URL: "http://rca-observability-prometheus"
   LOKI_URL: "http://rca-observability-loki:3100"

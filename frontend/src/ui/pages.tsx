@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -35,7 +35,7 @@ import {
   type CreateDeploymentFormValues,
   type CreateDeploymentInput,
 } from "../lib/forms";
-import { compactNumber, humanize, timeAgo } from "../lib/format";
+import { humanize, timeAgo } from "../lib/format";
 import type {
   AppRecord,
   AuthMe,
@@ -691,14 +691,6 @@ export function TelemetryPage() {
     queryKey: ["telemetry", appId, deploymentId, "kubernetes", windowMinutes],
     queryFn: () => api.telemetry.kubernetes(appId, deploymentId, windowMinutes),
   });
-  const chartData = useMemo(() => {
-    const first = metrics.data?.series?.[0];
-    return first?.values.map((point) => ({
-      timestamp: new Date(point.timestamp).toLocaleTimeString(),
-      value: point.value,
-    })) ?? [];
-  }, [metrics.data]);
-
   return (
     <>
       <PageHeader
@@ -725,25 +717,15 @@ export function TelemetryPage() {
         ))}
       </div>
       <div className="mt-6 grid gap-6">
-        <section className="panel p-4">
-          <h2 className="mb-4 font-semibold text-white">Metrics</h2>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <defs>
-                  <linearGradient id="metric" x1="0" x2="0" y1="0" y2="1">
-                    <stop offset="5%" stopColor="#a78bfa" stopOpacity={0.7} />
-                    <stop offset="95%" stopColor="#a78bfa" stopOpacity={0.05} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="rgba(148,163,184,.12)" vertical={false} />
-                <XAxis dataKey="timestamp" stroke="#64748b" />
-                <YAxis stroke="#64748b" tickFormatter={compactNumber} />
-                <Tooltip contentStyle={{ background: "#11111a", border: "1px solid rgba(255,255,255,.12)" }} />
-                <Area dataKey="value" stroke="#a78bfa" fill="url(#metric)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+        <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {METRIC_PANELS.map((panel) => (
+            <MetricChart
+              key={panel.name}
+              panel={panel}
+              series={metrics.data?.series?.find((item) => item.name === panel.name)}
+              loading={metrics.isLoading}
+            />
+          ))}
         </section>
         <section className="panel p-4">
           <div className="mb-4 flex items-center justify-between gap-3">
@@ -791,6 +773,106 @@ export function TelemetryPage() {
         </section>
       </div>
     </>
+  );
+}
+
+type MetricPanel = {
+  name: string;
+  title: string;
+  empty: string;
+  format: (value: number) => string;
+};
+
+const METRIC_PANELS: MetricPanel[] = [
+  {
+    name: "cpu_usage_seconds_rate",
+    title: "CPU (cores)",
+    empty: "No CPU samples. The container may not be running, for example while it waits in crash back-off.",
+    format: (value) => (value < 0.01 ? `${(value * 1000).toFixed(1)}m` : value.toFixed(2)),
+  },
+  {
+    name: "memory_working_set_bytes",
+    title: "Memory",
+    empty: "No memory samples. The container may not be running.",
+    format: formatBytes,
+  },
+  {
+    name: "container_restarts_total",
+    title: "Container restarts",
+    empty: "No restart data yet.",
+    format: (value) => String(Math.round(value)),
+  },
+  {
+    name: "http_5xx_rate",
+    title: "HTTP 5xx per second",
+    empty: "No HTTP metrics. The app does not export OpenTelemetry HTTP metrics.",
+    format: (value) => value.toFixed(2),
+  },
+  {
+    name: "http_duration_p95_seconds",
+    title: "HTTP p95 latency",
+    empty: "No HTTP metrics. The app does not export OpenTelemetry HTTP metrics.",
+    format: (value) => `${Math.round(value * 1000)} ms`,
+  },
+];
+
+function formatBytes(value: number): string {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GiB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+  if (value >= 1024) return `${(value / 1024).toFixed(0)} KiB`;
+  return `${Math.round(value)} B`;
+}
+
+function MetricChart({
+  panel,
+  series,
+  loading,
+}: {
+  panel: MetricPanel;
+  series?: { values: Array<{ timestamp: string; value: number }> };
+  loading: boolean;
+}) {
+  const points = (series?.values ?? []).map((point) => ({
+    time: new Date(point.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    value: point.value,
+  }));
+  const latest = points.at(-1)?.value;
+  const gradientId = `metric-${panel.name}`;
+  return (
+    <div className="panel min-w-0 p-4">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-white">{panel.title}</h2>
+        {latest !== undefined ? (
+          <span className="text-lg font-semibold text-violet-100">{panel.format(latest)}</span>
+        ) : null}
+      </div>
+      {points.length ? (
+        <div className="h-40">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={points} margin={{ left: 0, right: 4, top: 4, bottom: 0 }}>
+              <defs>
+                <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="5%" stopColor="#a78bfa" stopOpacity={0.6} />
+                  <stop offset="95%" stopColor="#a78bfa" stopOpacity={0.04} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid stroke="rgba(148,163,184,.1)" vertical={false} />
+              <XAxis dataKey="time" stroke="#64748b" fontSize={11} minTickGap={40} />
+              <YAxis stroke="#64748b" fontSize={11} width={56} tickFormatter={(value: number) => panel.format(value)} />
+              <Tooltip
+                contentStyle={{ background: "#11111a", border: "1px solid rgba(255,255,255,.12)" }}
+                formatter={(value) => [panel.format(Number(value)), panel.title]}
+              />
+              <Area type="monotone" dataKey="value" stroke="#a78bfa" fill={`url(#${gradientId})`} isAnimationActive={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <p className="grid h-40 place-items-center px-4 text-center text-sm text-slate-500">
+          {loading ? "Loading" : panel.empty}
+        </p>
+      )}
+    </div>
   );
 }
 
