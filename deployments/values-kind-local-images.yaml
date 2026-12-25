@@ -1,0 +1,26 @@
+# Runs the platform on images built from this checkout by
+# scripts/build-local-images.sh instead of the published GHCR images.
+# Use together with values-kind.yaml.
+deployment-manager:
+  image:
+    repository: nexcause-deployment-manager
+    tag: local
+    pullPolicy: Never
+
+frontend:
+  image:
+    repository: nexcause-frontend
+    tag: local
+    pullPolicy: Never
+
+rca-agent:
+  image:
+    repository: nexcause-rca-agent
+    tag: local
+    pullPolicy: Never
+
+mcp-server:
+  image:
+    repository: nexcause-mcp-server
+    tag: local
+    pullPolicy: Never

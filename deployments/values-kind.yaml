@@ -91,6 +91,8 @@ frontend:
     environment: kind
 
 rca-agent:
+  existingSecret:
+    name: rca-platform-agent
   config:
     RCA_AGENT_POLL_ENABLED: "false"
     RCA_LLM_MODEL: gemini-3.5-flash-lite
