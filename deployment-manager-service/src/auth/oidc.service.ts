@@ -2,10 +2,17 @@ import {
   BadGatewayException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   UnauthorizedException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+import {
+  createRemoteJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  jwtVerify,
+  type JWTPayload,
+} from "jose";
 import {
   Client,
   custom,
@@ -19,6 +26,7 @@ import type { VerifiedIdentity } from "./auth.types";
 @Injectable()
 export class OidcService {
   private clientPromise?: Promise<Client>;
+  private readonly logger = new Logger(OidcService.name);
 
   constructor(private readonly config: ConfigService) {
     custom.setHttpOptionsDefaults({ timeout: 10_000 });
@@ -222,16 +230,25 @@ export class OidcService {
       );
     }
     try {
-      const audience =
-        this.config.get<string>("auth.audience") ||
-        this.required("auth.clientId");
+      // This service only verifies tokens it received directly from the
+      // Asgardeo token endpoint with its own client credentials. Asgardeo
+      // adds the API identifier to "aud" for root-organization users, but for
+      // sub-organization users signing in through organization SSO it grants
+      // the API scopes with only the client ID as the audience. Accept either.
+      const audience = [
+        this.config.get<string>("auth.audience"),
+        this.required("auth.clientId"),
+      ].filter((value): value is string => Boolean(value));
       const result = await jwtVerify(
         token,
         createRemoteJWKSet(new URL(jwksUri)),
         { audience },
       );
       return result.payload;
-    } catch {
+    } catch (error) {
+      this.logger.warn(
+        `Access token verification failed: ${describeTokenFailure(token, error)}`,
+      );
       throw new UnauthorizedException("The access token is invalid");
     }
   }
@@ -303,4 +320,25 @@ function stringArray(value: unknown): string[] {
     return value.split(/[,\s]+/).filter(Boolean);
   }
   return [];
+}
+
+function describeTokenFailure(token: string, error: unknown): string {
+  const reason =
+    error instanceof Error
+      ? `${(error as { code?: string }).code ?? error.name}: ${error.message}`
+      : String(error);
+  try {
+    const header = decodeProtectedHeader(token);
+    const claims = decodeJwt(token);
+    return JSON.stringify({
+      reason,
+      kid: header.kid,
+      iss: claims.iss,
+      aud: claims.aud,
+      azp: claims.azp,
+      org_id: claims.org_id,
+    });
+  } catch {
+    return reason;
+  }
 }

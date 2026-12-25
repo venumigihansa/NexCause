@@ -9,6 +9,10 @@ import {
   type AppRecord,
   type AuthMe,
   type BuildRecord,
+  type ChatMessage,
+  type DeploymentEvent,
+  type DeploymentLiveStatus,
+  type DeploymentPod,
   type DeploymentRecord,
   type IncidentRecord,
   type RcaRunRecord,
@@ -107,7 +111,13 @@ export const api = {
         deploymentSchema,
       ),
     status: (deploymentId: string) =>
-      request<unknown>(`/deployments/${deploymentId}/status`),
+      request<DeploymentLiveStatus>(`/deployments/${deploymentId}/status`),
+    logs: (deploymentId: string) =>
+      request<Array<{ podName: string; logs: string }>>(`/deployments/${deploymentId}/logs`),
+    pods: (deploymentId: string) =>
+      request<DeploymentPod[]>(`/deployments/${deploymentId}/pods`),
+    events: (deploymentId: string) =>
+      request<DeploymentEvent[]>(`/deployments/${deploymentId}/events`),
     scale: (deploymentId: string, replicas: number) =>
       request(`/deployments/${deploymentId}/scale`, {
         method: "POST",
@@ -179,12 +189,11 @@ export const api = {
       request<RcaRunRecord>(`/incidents/${incidentId}/rca-runs`, {
         method: "POST",
       }),
+    list: () => request<RcaRunRecord[]>("/rca-runs"),
     get: (runId: string) => request<RcaRunRecord>(`/rca-runs/${runId}`),
     chat: {
       list: (runId: string) =>
-        request<Array<{ role: string; content: string; createdAt?: string }>>(
-          `/rca-runs/${runId}/chat`,
-        ),
+        request<ChatMessage[]>(`/rca-runs/${runId}/chat`),
       send: (runId: string, message: string) =>
         request(`/rca-runs/${runId}/chat`, {
           method: "POST",

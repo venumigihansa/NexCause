@@ -158,8 +158,12 @@ async def answer_chat(run: dict[str, Any], message: str) -> str:
     result = run.get("result") or {}
     llm = LLMClient(settings)
     return await llm.summarize_json(
-        "Answer the user's follow-up question using only this RCA report. "
-        "If the report does not contain enough information, say so.",
+        "You are the RCA assistant for a Kubernetes platform. Answer the "
+        "operator's follow-up question about this incident conversationally, "
+        "in short markdown. Ground every claim in the RCA report; when asked "
+        "how to fix the problem, give concrete steps (for example the exact "
+        "environment variable or setting to change). If the report does not "
+        "contain enough information, say so plainly.",
         {
             "question": message,
             "report": result,

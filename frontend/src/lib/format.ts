@@ -16,20 +16,27 @@ export function compactNumber(value: number): string {
 
 export function statusClass(status?: string): string {
   const normalized = (status ?? "empty").toLowerCase();
-  if (normalized === "running" || normalized === "succeeded") {
+  if (normalized === "running" || normalized === "succeeded" || normalized === "normal") {
     return "status-running";
   }
   if (normalized === "completed" || normalized === "available") {
     return "status-completed";
   }
-  if (normalized === "pending" || normalized === "creating") {
+  if (normalized === "pending" || normalized === "creating" || normalized === "queued") {
     return "status-pending";
   }
-  if (normalized === "warning") return "status-warning";
+  if (normalized === "warning" || normalized === "medium" || normalized === "open") return "status-warning";
+  if (normalized === "high" || normalized === "root_cause_identified") return "status-running";
+  if (normalized === "low" || normalized === "inconclusive") return "status-stopped";
   if (normalized === "failed" || normalized === "error") return "status-error";
   if (normalized === "critical") return "status-critical";
   if (normalized === "stopped") return "status-stopped";
   if (normalized === "deleted") return "status-deleted";
   if (normalized === "resolved") return "status-resolved";
   return "status-empty";
+}
+
+export function humanize(value?: string | null): string {
+  if (!value) return "";
+  return value.replace(/[_-]+/g, " ").replace(/^./, (first) => first.toUpperCase());
 }

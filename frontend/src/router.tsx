@@ -11,6 +11,7 @@ import {
   IncidentsPage,
   LoginPage,
   RcaRunPage,
+  RcaRunsPage,
   SettingsPage,
   TelemetryPage,
 } from "./ui/pages";
@@ -37,6 +38,7 @@ export const router = createBrowserRouter([
       },
       { path: "incidents", element: <IncidentsPage /> },
       { path: "incidents/:incidentId", element: <IncidentDetailPage /> },
+      { path: "rca-runs", element: <RcaRunsPage /> },
       { path: "rca-runs/:runId", element: <RcaRunPage /> },
       { path: "settings", element: <SettingsPage /> },
       { path: "*", element: <Navigate to="/" replace /> },

@@ -55,7 +55,60 @@ class Verifier:
         return VerifierResult(verdict="approved")
 
 
+SYNTHESIS_PROMPT = (
+    "You are the lead SRE writing the final root cause analysis for a Kubernetes "
+    "incident. Several specialist investigators examined the evidence; their "
+    "findings are below. Identify the single most likely root cause. Prefer the "
+    "most specific evidence: an application error line in the logs explains a "
+    "crash better than the restart count it causes. Name concrete things "
+    "(missing environment variables, bad image tags, failing probes, OOM kills) "
+    "when the evidence shows them, and never invent facts it does not show. "
+    "Return JSON with keys: title (one short sentence naming the cause), "
+    "category (snake_case), confidence (low|medium|high), summary (2-3 "
+    "sentences for an operator), explanation (markdown, citing the evidence), "
+    "recommendations (list of concrete remediation steps), ruledOut (list of "
+    "causes the evidence rules out)."
+)
+
+
 class ReportWriter:
+    def __init__(self, llm: LLMClient | None = None):
+        self.llm = llm
+
+    async def synthesize(
+        self,
+        context: dict[str, Any],
+        findings: list[AgentFinding],
+    ) -> dict[str, Any] | None:
+        if self.llm is None:
+            return None
+        try:
+            return await self.llm.complete_json(
+                SYNTHESIS_PROMPT,
+                {
+                    "incident": context.get("incident"),
+                    "deployment": context.get("deployment"),
+                    "app": context.get("app"),
+                    "investigators": [
+                        {
+                            "agent": finding.agent,
+                            "findings": finding.findings,
+                            "signals": [
+                                signal
+                                for evidence in finding.evidence
+                                for signal in evidence.signals
+                            ],
+                            "evidenceSummaries": [
+                                evidence.summary for evidence in finding.evidence
+                            ],
+                        }
+                        for finding in findings
+                    ],
+                },
+            )
+        except Exception:
+            return None
+
     async def run(
         self,
         run_id: str,
@@ -79,6 +132,28 @@ class ReportWriter:
             )
             summary = f"{best.title}: {root_cause.explanation}"
 
+        recommendations = build_recommendations(findings, status)
+        ruled_out = [
+            ruled_out
+            for finding in findings
+            for ruled_out in finding.ruledOut
+        ]
+        synthesis = await self.synthesize(context, findings)
+        if synthesis and synthesis.get("title"):
+            confidence = synthesis.get("confidence")
+            if confidence not in ("low", "medium", "high"):
+                confidence = "medium"
+            root_cause = RootCause(
+                title=str(synthesis["title"]),
+                category=str(synthesis.get("category") or "unknown"),
+                confidence=confidence,
+                explanation=str(synthesis.get("explanation") or ""),
+            )
+            summary = str(synthesis.get("summary") or synthesis["title"])
+            status = "root_cause_identified" if confidence != "low" else "inconclusive"
+            recommendations = [str(item) for item in synthesis.get("recommendations") or []] or recommendations
+            ruled_out = ruled_out + [str(item) for item in synthesis.get("ruledOut") or []]
+
         evidence_used = [
             evidence
             for finding in findings
@@ -92,12 +167,8 @@ class ReportWriter:
             rootCause=root_cause,
             evidenceUsed=evidence_used,
             hypotheses=hypotheses,
-            ruledOutCauses=[
-                ruled_out
-                for finding in findings
-                for ruled_out in finding.ruledOut
-            ],
-            recommendations=build_recommendations(findings, status),
+            ruledOutCauses=ruled_out,
+            recommendations=recommendations,
             limitations=verifier.notes + verifier.unsupportedClaims,
             agentContributions=findings,
             toolCallSummary=[

@@ -14,6 +14,7 @@ import {
   DeploymentPodSummary,
   KubernetesService,
 } from "../kubernetes/kubernetes.service";
+import { deriveDeploymentStatus } from "../deployments/deployment-health";
 
 interface TelemetryEnvInput {
   appId: string;
@@ -172,6 +173,13 @@ export class ObservabilityService implements OnModuleInit, OnModuleDestroy {
         labels,
       ),
     ]);
+    const nextStatus = deriveDeploymentStatus(deployment.status, status, pods);
+    if (nextStatus !== deployment.status) {
+      await this.prisma.deployment.update({
+        where: { id: deployment.id },
+        data: { status: nextStatus },
+      });
+    }
     const warningEventCount = countWarningEvents(events);
     const restartCount = countRestarts(pods);
     const sampleStatus = deriveSampleStatus(

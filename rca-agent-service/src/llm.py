@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from typing import Any
 
 from .config import Settings
@@ -33,7 +35,47 @@ class LLMClient:
             self._llm.ainvoke(message),
             timeout=self.settings.rca_llm_timeout_seconds,
         )
-        return str(result.content)
+        return message_text(result.content)
+
+    async def complete_json(self, prompt: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Asks the model for one JSON object; returns None when there is no model or no valid JSON."""
+        if self._llm is None:
+            return None
+        message = (
+            f"{prompt}\n\nRespond with a single JSON object only, no markdown fences.\n\n"
+            f"Input JSON:\n{json.dumps(payload, default=str)}"
+        )
+        result = await asyncio.wait_for(
+            self._llm.ainvoke(message),
+            timeout=self.settings.rca_llm_timeout_seconds,
+        )
+        return parse_json_object(message_text(result.content))
+
+
+def message_text(content: Any) -> str:
+    """Newer Gemini models return a list of content blocks instead of a string."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type", "text") == "text":
+                parts.append(str(block.get("text", "")))
+        return "".join(parts).strip()
+    return str(content)
+
+
+def parse_json_object(text: str) -> dict[str, Any] | None:
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        value = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def fallback_summary(payload: dict[str, Any]) -> str:

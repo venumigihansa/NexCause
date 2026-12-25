@@ -203,33 +203,48 @@ export class IncidentsService implements OnModuleInit, OnModuleDestroy {
     const previous = samples[1];
     const signals = buildSignals(latest, previous);
 
-    await Promise.all(
-      signals.map((signal) => this.openAutomaticIncident(latest, signal)),
-    );
+    if (signals.length) {
+      await this.openAutomaticIncident(latest, signals);
+    }
   }
 
+  // Keeps one open automatic incident per deployment: the signals of one
+  // failure (unready replicas, restarts, warning events) describe the same
+  // problem, so they share one incident and one RCA run.
   private async openAutomaticIncident(
     sample: DeploymentHealthSample & {
       deployment: { appId: string; kubernetesDeployment: string };
     },
-    signal: IncidentSignal,
+    signals: IncidentSignal[],
   ) {
+    const primary =
+      signals.find((signal) => signal.severity === IncidentSeverity.critical) ??
+      signals[0];
+    const summary = signals.map((signal) => signal.summary).join(" ");
+    const metadata: Prisma.InputJsonObject = {
+      ...buildIncidentMetadata(sample, primary),
+      signals: signals.map((signal) => signal.ruleKey),
+    };
     const existing = await this.prisma.incident.findFirst({
       where: {
         deploymentId: sample.deploymentId,
         status: IncidentStatus.open,
-        ruleKey: signal.ruleKey,
+        source: IncidentSource.automatic,
       },
+      orderBy: { openedAt: "desc" },
     });
 
     if (existing) {
       await this.prisma.incident.update({
         where: { id: existing.id },
         data: {
-          severity: signal.severity,
-          summary: signal.summary,
+          severity:
+            existing.severity === IncidentSeverity.critical
+              ? existing.severity
+              : primary.severity,
+          summary,
           latestHealthSampleId: sample.id,
-          metadata: buildIncidentMetadata(sample, signal),
+          metadata,
         },
       });
       return;
@@ -240,12 +255,12 @@ export class IncidentsService implements OnModuleInit, OnModuleDestroy {
         appId: sample.deployment.appId,
         deploymentId: sample.deploymentId,
         source: IncidentSource.automatic,
-        severity: signal.severity,
-        ruleKey: signal.ruleKey,
-        title: signal.title,
-        summary: signal.summary,
+        severity: primary.severity,
+        ruleKey: primary.ruleKey,
+        title: `${sample.deployment.kubernetesDeployment}: ${primary.title.charAt(0).toLowerCase()}${primary.title.slice(1)}`,
+        summary,
         latestHealthSampleId: sample.id,
-        metadata: buildIncidentMetadata(sample, signal),
+        metadata,
       },
     });
 

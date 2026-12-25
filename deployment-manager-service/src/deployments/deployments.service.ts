@@ -24,6 +24,7 @@ import { CreateDeploymentDto } from "./dto/create-deployment.dto";
 import { buildPublicHostname } from "./deployment-routing";
 import { ScaleDeploymentDto } from "./dto/scale-deployment.dto";
 import { StartDeploymentDto } from "./dto/start-deployment.dto";
+import { deriveDeploymentStatus } from "./deployment-health";
 
 @Injectable()
 export class DeploymentsService {
@@ -165,7 +166,7 @@ export class DeploymentsService {
     return deployments.map(sanitizeDeployment);
   }
 
-  // Reads live Kubernetes status and updates the stored status when ready.
+  // Reads live Kubernetes status and stores the derived running/failed status.
   async getStatus(id: string) {
     const deployment = await this.findOneOrThrow(id);
 
@@ -178,15 +179,21 @@ export class DeploymentsService {
       };
     }
 
-    const liveStatus = await this.kubernetesService.getDeploymentStatus(
-      deployment.namespace,
-      deployment.kubernetesDeployment,
+    const [liveStatus, pods] = await Promise.all([
+      this.kubernetesService.getDeploymentStatus(
+        deployment.namespace,
+        deployment.kubernetesDeployment,
+      ),
+      this.kubernetesService.listDeploymentPods(
+        deployment.namespace,
+        this.getManagedLabels(deployment),
+      ),
+    ]);
+    const nextStatus = deriveDeploymentStatus(
+      deployment.status,
+      liveStatus,
+      pods,
     );
-    const nextStatus =
-      liveStatus.readyReplicas >= liveStatus.desiredReplicas &&
-      liveStatus.desiredReplicas > 0
-        ? DeploymentStatus.running
-        : deployment.status;
 
     if (nextStatus !== deployment.status) {
       await this.prisma.deployment.update({

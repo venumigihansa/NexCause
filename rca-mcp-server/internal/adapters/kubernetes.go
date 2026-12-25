@@ -240,6 +240,14 @@ func (a *KubernetesAdapter) Logs(ctx context.Context, namespace string, appID st
 		sinceSeconds = 1
 	}
 	for _, pod := range pods {
+		// A crash-looping container is usually waiting in back-off with no output of its
+		// own, so the crashed (previous) container's logs carry the actual error.
+		if podHasRestarts(pod) {
+			path := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log?timestamps=true&previous=true&tailLines=%d", pathEscape(namespace), pathEscape(pod.Name), tailLines)
+			if data, err := a.getBytes(ctx, path); err == nil && len(data) > 0 {
+				logs = append(logs, PodLog{PodName: pod.Name + " (previous container)", Logs: string(data)})
+			}
+		}
 		path := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log?timestamps=true&tailLines=%d&sinceSeconds=%d", pathEscape(namespace), pathEscape(pod.Name), tailLines, sinceSeconds)
 		data, err := a.getBytes(ctx, path)
 		if err != nil {
@@ -284,4 +292,13 @@ func (a *KubernetesAdapter) getBytes(ctx context.Context, path string) ([]byte, 
 
 func pathEscape(value string) string {
 	return url.PathEscape(value)
+}
+
+func podHasRestarts(pod K8sPod) bool {
+	for _, container := range pod.Containers {
+		if container.RestartCount > 0 {
+			return true
+		}
+	}
+	return false
 }

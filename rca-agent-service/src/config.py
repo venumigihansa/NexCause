@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     rca_max_followup_rounds: int = 2
     rca_max_verifier_retries: int = 1
     rca_llm_provider: str = "gemini"
-    rca_llm_model: str = "gemini-1.5-flash"
+    rca_llm_model: str = "gemini-3.5-flash-lite"
     rca_llm_timeout_seconds: float = 30.0
     rca_llm_api_key: str | None = None
     langgraph_checkpoint_db_url: str | None = None

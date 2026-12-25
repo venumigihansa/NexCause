@@ -149,7 +149,7 @@ class RCAGraphRunner:
             return {"verifier_result": verifier_result}
 
         async def write_report(state: RCAState) -> RCAState:
-            report = await ReportWriter().run(
+            report = await ReportWriter(llm).run(
                 state["run_id"],
                 state["incident_id"],
                 state["context"],

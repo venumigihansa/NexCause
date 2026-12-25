@@ -78,19 +78,22 @@ deployment-manager:
     LOCAL_REGISTRY_HOST: localhost:30500
     BUILDPACK_BUILDER_IMAGE: gcr.io/buildpacks/builder
     BUILDPACK_RUNNER_IMAGE: ghcr.io/venumigihansa/nexcause-buildpack-runner:0.1.4
+    # Detect crash loops and readiness loss automatically and start RCA for them.
+    INCIDENT_DETECTION_ENABLED: "true"
+    INCIDENT_DETECTION_INTERVAL_SECONDS: "30"
+    AUTO_RCA_ENABLED: "true"
+    HEALTH_SAMPLE_INTERVAL_SECONDS: "15"
+    RCA_AGENT_ENABLED: "true"
+    RCA_AGENT_TRIGGER_MODE: async
 
 frontend:
   config:
     environment: kind
-    OBSERVABILITY_ENABLED: "false"
-    INCIDENT_DETECTION_ENABLED: "false"
-    AUTO_RCA_ENABLED: "false"
-    RCA_AGENT_ENABLED: "true"
-    RCA_AGENT_TRIGGER_MODE: async
 
 rca-agent:
   config:
     RCA_AGENT_POLL_ENABLED: "false"
+    RCA_LLM_MODEL: gemini-3.5-flash-lite
 
 prometheus:
   server:

@@ -34,6 +34,13 @@ export class RcaController {
     return this.rcaService.startForDeployment(deploymentId);
   }
 
+  // Lists recent RCA runs for the current workspace.
+  @Get("rca-runs")
+  @RequirePermissions("rca:read")
+  findRecent() {
+    return this.rcaService.findRecent();
+  }
+
   // Returns one RCA run with its evidence snapshot.
   @Get("rca-runs/:id")
   @RequirePermissions("rca:read")

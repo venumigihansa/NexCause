@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   ChevronRight,
@@ -140,10 +140,11 @@ export function DataTable<T>({
   columns: Array<{ key: string; header: string; render: (row: T) => ReactNode }>;
   getHref?: (row: T) => string;
 }) {
+  const navigate = useNavigate();
   return (
     <div className="panel overflow-hidden">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] text-left text-sm">
+        <table className="w-full text-left text-sm">
           <thead className="border-b border-white/10 text-xs uppercase tracking-[0.14em] text-slate-500">
             <tr>
               {columns.map((column) => (
@@ -156,7 +157,14 @@ export function DataTable<T>({
           </thead>
           <tbody className="divide-y divide-white/8">
             {rows.map((row, index) => (
-              <tr key={index} className="hover:bg-white/[0.025]">
+              <tr
+                key={index}
+                className={clsx(
+                  "hover:bg-white/[0.025]",
+                  getHref && "cursor-pointer",
+                )}
+                onClick={getHref ? () => navigate(getHref(row)) : undefined}
+              >
                 {columns.map((column) => (
                   <td key={column.key} className="px-4 py-3 align-top text-slate-300">
                     {column.render(row)}
@@ -210,4 +218,106 @@ export function ActionMenu({
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
+}
+
+// Renders the small markdown subset the RCA agent produces (headings, lists,
+// bold, inline code, code blocks) as React elements. It never injects HTML.
+export function Markdown({ text, className }: { text?: string | null; className?: string }) {
+  if (!text) return null;
+  const blocks: ReactNode[] = [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let list: { ordered: boolean; items: string[] } | null = null;
+  let paragraph: string[] = [];
+  let code: string[] | null = null;
+
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      blocks.push(<p key={blocks.length}>{inlineMarkdown(paragraph.join(" "))}</p>);
+      paragraph = [];
+    }
+  };
+  const flushList = () => {
+    if (list) {
+      const items = list.items.map((item, index) => <li key={index}>{inlineMarkdown(item)}</li>);
+      blocks.push(
+        list.ordered ? (
+          <ol key={blocks.length} className="list-decimal space-y-1 pl-5">{items}</ol>
+        ) : (
+          <ul key={blocks.length} className="list-disc space-y-1 pl-5">{items}</ul>
+        ),
+      );
+      list = null;
+    }
+  };
+
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (code) {
+      if (line.trim().startsWith("```")) {
+        blocks.push(
+          <pre key={blocks.length} className="overflow-x-auto rounded-md bg-black/40 p-3 text-xs text-slate-200">
+            {code.join("\n")}
+          </pre>,
+        );
+        code = null;
+      } else {
+        code.push(raw);
+      }
+      continue;
+    }
+    if (line.trim().startsWith("```")) {
+      flushParagraph();
+      flushList();
+      code = [];
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line.trim());
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (!line.trim() || /^-{3,}$/.test(line.trim())) {
+      flushParagraph();
+      flushList();
+    } else if (heading) {
+      flushParagraph();
+      flushList();
+      blocks.push(
+        <h4 key={blocks.length} className="pt-1 font-semibold text-white">
+          {inlineMarkdown(heading[2])}
+        </h4>,
+      );
+    } else if (bullet || numbered) {
+      flushParagraph();
+      const ordered = Boolean(numbered);
+      if (!list || list.ordered !== ordered) {
+        flushList();
+        list = { ordered, items: [] };
+      }
+      list.items.push((bullet ?? numbered)![1]);
+    } else {
+      flushList();
+      paragraph.push(line.trim());
+    }
+  }
+  if (code) paragraph.push(code.join(" "));
+  flushParagraph();
+  flushList();
+
+  return <div className={clsx("space-y-2 text-sm leading-6 text-slate-300", className)}>{blocks}</div>;
+}
+
+function inlineMarkdown(text: string): ReactNode[] {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).filter(Boolean);
+  return parts.map((part, index) => {
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code key={index} className="rounded bg-black/40 px-1 py-0.5 text-xs text-violet-100">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={index} className="font-semibold text-slate-100">{part.slice(2, -2)}</strong>;
+    }
+    return part.replace(/(^|\s)\*([^*]+)\*/g, "$1$2");
+  });
 }

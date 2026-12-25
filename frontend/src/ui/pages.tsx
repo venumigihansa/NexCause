@@ -1,15 +1,19 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import {
   Activity,
+  AlertTriangle,
   ExternalLink,
+  Loader2,
+  MessageSquare,
   Play,
   Plus,
   RotateCw,
   Send,
+  Sparkles,
   Square,
 } from "lucide-react";
 import {
@@ -31,14 +35,23 @@ import {
   type CreateDeploymentFormValues,
   type CreateDeploymentInput,
 } from "../lib/forms";
-import { compactNumber, timeAgo } from "../lib/format";
-import type { AppRecord, AuthMe, BuildRecord, DeploymentRecord } from "../lib/types";
+import { compactNumber, humanize, timeAgo } from "../lib/format";
+import type {
+  AppRecord,
+  AuthMe,
+  BuildRecord,
+  DeploymentEvent,
+  DeploymentPod,
+  DeploymentRecord,
+  RcaRunRecord,
+} from "../lib/types";
 import {
   ActionMenu,
   DataTable,
   EmptyState,
   ErrorState,
   LoadingSkeleton,
+  Markdown,
   MetricCard,
   PageHeader,
   PermissionGate,
@@ -339,10 +352,12 @@ export function AppDetailPage() {
         <MetricCard label="Builds" value={builds.data?.length ?? 0} />
         <MetricCard label="Deployments" value={deployments.data?.length ?? 0} />
       </div>
-      <div className="mt-6 grid gap-6 xl:grid-cols-2">
-        <ResourceSection title="Builds">
-          <BuildsTable appId={appId} builds={builds.data ?? []} />
-        </ResourceSection>
+      <div className={app.data.sourceType === "git" ? "mt-6 grid gap-6 xl:grid-cols-2" : "mt-6 grid gap-6"}>
+        {app.data.sourceType === "git" ? (
+          <ResourceSection title="Builds">
+            <BuildsTable appId={appId} builds={builds.data ?? []} />
+          </ResourceSection>
+        ) : null}
         <ResourceSection
           title="Deployments"
           action={
@@ -401,15 +416,43 @@ export function BuildDetailPage() {
 export function DeploymentDetailPage() {
   const { appId = "", deploymentId = "" } = useParams();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const auth = useAuth();
+  const permissions = auth?.permissions ?? [];
   const deployments = useQuery({
     queryKey: ["apps", appId, "deployments"],
     queryFn: () => api.deployments.list(appId),
   });
   const deployment = deployments.data?.find((item) => item.id === deploymentId);
-  const overview = useQuery({
-    queryKey: ["telemetry", appId, deploymentId, "overview"],
-    queryFn: () => api.telemetry.overview(appId, deploymentId),
+  const active = Boolean(deployment) && deployment?.status !== "deleted";
+  const live = useQuery({
+    queryKey: ["deployments", deploymentId, "status"],
+    queryFn: () => api.deployments.status(deploymentId),
+    refetchInterval: 5000,
+    enabled: active,
+  });
+  const pods = useQuery({
+    queryKey: ["deployments", deploymentId, "pods"],
+    queryFn: () => api.deployments.pods(deploymentId),
+    refetchInterval: 5000,
+    enabled: active,
+  });
+  const events = useQuery({
+    queryKey: ["deployments", deploymentId, "events"],
+    queryFn: () => api.deployments.events(deploymentId),
+    refetchInterval: 10000,
+    enabled: active,
+  });
+  const logs = useQuery({
+    queryKey: ["deployments", deploymentId, "logs"],
+    queryFn: () => api.deployments.logs(deploymentId),
+    refetchInterval: 10000,
+    enabled: active && permissions.includes("logs:read"),
+  });
+  const incidents = useQuery({
+    queryKey: ["incidents", "open"],
+    queryFn: () => api.incidents.list("open"),
+    refetchInterval: 10000,
   });
   const mutate = useMutation({
     mutationFn: (action: "restart" | "stop" | "start" | "delete") => {
@@ -418,7 +461,14 @@ export function DeploymentDetailPage() {
       if (action === "start") return api.deployments.start(deploymentId);
       return api.deployments.delete(deploymentId);
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["apps", appId, "deployments"] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["apps", appId, "deployments"] });
+      void queryClient.invalidateQueries({ queryKey: ["deployments", deploymentId] });
+    },
+  });
+  const startRca = useMutation({
+    mutationFn: () => api.rca.startForDeployment(deploymentId),
+    onSuccess: (run) => navigate(`/rca-runs/${run.id}`),
   });
 
   if (deployments.isLoading) return <LoadingSkeleton />;
@@ -427,6 +477,16 @@ export function DeploymentDetailPage() {
     return <ErrorState message="Deployment was not found for this app." />;
   }
 
+  const status = live.data?.status ?? deployment.status;
+  const restarts = (pods.data ?? []).reduce(
+    (total, pod) => total + pod.containers.reduce((sum, container) => sum + container.restartCount, 0),
+    0,
+  );
+  const openIncidents = (incidents.data ?? []).filter((incident) => incident.deploymentId === deploymentId);
+  const logEntries = (logs.data ?? [])
+    .filter((item) => item.logs.trim())
+    .map((item) => `# ${item.podName}\n${item.logs.trim()}`);
+
   return (
     <>
       <PageHeader
@@ -434,36 +494,72 @@ export function DeploymentDetailPage() {
         title={deployment.kubernetesDeployment}
         description={deployment.image}
         actions={
-          <PermissionGate permissions={auth?.permissions ?? []} require="deployments:write">
-            <button className="btn" onClick={() => mutate.mutate("restart")}>
-              <RotateCw className="h-4 w-4" />
-              Restart
-            </button>
-            <button
-              className="btn"
-              onClick={() => mutate.mutate(deployment.status === "stopped" ? "start" : "stop")}
-            >
-              <Square className="h-4 w-4" />
-              {deployment.status === "stopped" ? "Start" : "Stop"}
-            </button>
-            <ActionMenu
-              items={[
-                {
-                  label: "Delete deployment",
-                  danger: true,
-                  onSelect: () => mutate.mutate("delete"),
-                },
-              ]}
-            />
-          </PermissionGate>
+          <>
+            <PermissionGate permissions={permissions} require="rca:run">
+              <button
+                className="btn btn-primary"
+                disabled={startRca.isPending}
+                onClick={() => startRca.mutate()}
+              >
+                {startRca.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {startRca.isPending ? "Starting RCA" : "Run RCA"}
+              </button>
+            </PermissionGate>
+            <Link className="btn" to={`/apps/${appId}/deployments/${deploymentId}/telemetry`}>
+              <Activity className="h-4 w-4" />
+              Telemetry
+            </Link>
+            <PermissionGate permissions={permissions} require="deployments:write">
+              <button className="btn" onClick={() => mutate.mutate("restart")}>
+                <RotateCw className="h-4 w-4" />
+                Restart
+              </button>
+              <button
+                className="btn"
+                onClick={() => mutate.mutate(deployment.status === "stopped" ? "start" : "stop")}
+              >
+                <Square className="h-4 w-4" />
+                {deployment.status === "stopped" ? "Start" : "Stop"}
+              </button>
+              <ActionMenu
+                items={[
+                  {
+                    label: "Delete deployment",
+                    danger: true,
+                    onSelect: () => mutate.mutate("delete"),
+                  },
+                ]}
+              />
+            </PermissionGate>
+          </>
         }
       />
+      {startRca.error ? <ErrorState message={startRca.error.message} /> : null}
+      {openIncidents.map((incident) => (
+        <Link
+          key={incident.id}
+          to={`/incidents/${incident.id}`}
+          className="panel mb-4 flex items-center justify-between gap-3 border-amber-400/30 p-4 hover:border-amber-300/60"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-300" />
+            <div className="min-w-0">
+              <div className="font-medium text-white">{incident.title}</div>
+              <div className="truncate text-sm text-slate-400">{incident.summary}</div>
+            </div>
+          </div>
+          <span className="shrink-0 text-sm text-violet-200">View incident</span>
+        </Link>
+      ))}
       <div className="grid gap-4 md:grid-cols-4">
-        <MetricCard label="Status" value={<StatusBadge status={deployment.status} />} />
-        <MetricCard label="Replicas" value={deployment.replicas} />
-        <MetricCard label="Port" value={deployment.port} />
+        <MetricCard label="Status" value={<StatusBadge status={status} />} />
         <MetricCard
-          label="Public URL"
+          label="Ready"
+          value={`${live.data?.readyReplicas ?? 0}/${live.data?.desiredReplicas ?? deployment.replicas}`}
+        />
+        <MetricCard label="Restarts" value={restarts} />
+        <MetricCard
+          label="Exposure"
           value={
             deployment.publicUrl || deployment.publicHostname ? (
               <a
@@ -473,33 +569,97 @@ export function DeploymentDetailPage() {
                 Open <ExternalLink className="h-3 w-3" />
               </a>
             ) : (
-              "internal"
+              `internal :${deployment.port}`
             )
           }
         />
       </div>
-      <div className="mt-6 grid gap-5 xl:grid-cols-[1fr_1.2fr]">
-        <section className="panel p-4">
-          <h2 className="font-semibold text-white">Overview</h2>
-          <pre className="mt-3 overflow-auto rounded-lg bg-black/40 p-3 text-xs text-slate-300">
-            {JSON.stringify(overview.data ?? {}, null, 2)}
-          </pre>
+      <div className="mt-6 grid gap-5 xl:grid-cols-2">
+        <section className="panel min-w-0 p-4">
+          <h2 className="mb-3 font-semibold text-white">Pods</h2>
+          <PodList pods={pods.data ?? []} />
         </section>
-        <section className="panel p-4">
-          <h2 className="font-semibold text-white">RCA</h2>
-          <p className="mt-2 text-sm text-slate-400">
-            Start an RCA run directly from this deployment when telemetry or events look suspicious.
-          </p>
-          <button className="btn btn-primary mt-4" onClick={() => api.rca.startForDeployment(deploymentId)}>
-            Run RCA
-          </button>
-          <Link className="btn mt-4 ml-2" to={`/apps/${appId}/deployments/${deploymentId}/telemetry`}>
-            View telemetry
-          </Link>
+        <section className="panel min-w-0 p-4">
+          <h2 className="mb-3 font-semibold text-white">Kubernetes events</h2>
+          <EventList events={events.data ?? []} />
         </section>
       </div>
+      <section className="panel mt-5 min-w-0 p-4">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h2 className="font-semibold text-white">Container logs</h2>
+          <span className="text-xs text-slate-500">Live from Kubernetes, refreshes every 10s</span>
+        </div>
+        {permissions.includes("logs:read") ? (
+          <LogBlock entries={logEntries} />
+        ) : (
+          <p className="text-sm text-slate-500">The logs:read permission is required to view logs.</p>
+        )}
+      </section>
     </>
   );
+}
+
+function PodList({ pods }: { pods: DeploymentPod[] }) {
+  if (!pods.length) {
+    return <p className="text-sm text-slate-500">No pods are running for this deployment.</p>;
+  }
+  return (
+    <div className="grid gap-3">
+      {pods.map((pod) =>
+        pod.containers.map((container) => {
+          const waiting = container.state?.waiting;
+          const lastTerminated = container.lastState?.terminated;
+          const state = waiting?.reason ?? (container.state?.running ? "Running" : pod.phase ?? "Unknown");
+          return (
+            <div key={`${pod.name}-${container.name}`} className="panel-soft grid gap-2 p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <SmallCode value={pod.name} />
+                <StatusBadge status={container.ready ? "running" : waiting ? "failed" : "pending"} />
+              </div>
+              <div className="flex flex-wrap gap-x-5 gap-y-1 text-slate-400">
+                <span>State: <span className="text-slate-200">{state}</span></span>
+                <span>Restarts: <span className="text-slate-200">{container.restartCount}</span></span>
+                {lastTerminated ? (
+                  <span>
+                    Last exit: <span className="text-slate-200">{lastTerminated.reason ?? "terminated"} (code {lastTerminated.exitCode ?? "?"})</span>
+                  </span>
+                ) : null}
+              </div>
+              {waiting?.message ? <p className="text-xs text-slate-500">{waiting.message}</p> : null}
+            </div>
+          );
+        }),
+      )}
+    </div>
+  );
+}
+
+function EventList({ events }: { events: DeploymentEvent[] }) {
+  if (!events.length) {
+    return <p className="text-sm text-slate-500">No recent Kubernetes events.</p>;
+  }
+  const recent = [...events]
+    .sort((a, b) => eventTime(b).localeCompare(eventTime(a)))
+    .slice(0, 12);
+  return (
+    <div className="grid max-h-96 gap-2 overflow-y-auto pr-1">
+      {recent.map((event, index) => (
+        <div key={event.name ?? index} className="panel-soft grid gap-1 p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={event.type === "Warning" ? "warning" : "normal"} />
+            <span className="font-medium text-slate-200">{event.reason}</span>
+            {event.count && event.count > 1 ? <span className="text-xs text-slate-500">x{event.count}</span> : null}
+            <span className="ml-auto text-xs text-slate-500">{timeAgo(eventTime(event))}</span>
+          </div>
+          <p className="break-words text-slate-400">{event.message}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function eventTime(event: DeploymentEvent): string {
+  return event.lastTimestamp ?? event.eventTime ?? event.firstTimestamp ?? "";
 }
 
 export function TelemetryPage() {
@@ -517,6 +677,11 @@ export function TelemetryPage() {
   const logs = useQuery({
     queryKey: ["telemetry", appId, deploymentId, "logs", windowMinutes, logLevel],
     queryFn: () => api.telemetry.logs(appId, deploymentId, windowMinutes, logLevel),
+  });
+  const podLogs = useQuery({
+    queryKey: ["deployments", deploymentId, "logs"],
+    queryFn: () => api.deployments.logs(deploymentId),
+    enabled: logs.isSuccess && !logs.data?.logs?.length,
   });
   const traces = useQuery({
     queryKey: ["telemetry", appId, deploymentId, "traces", windowMinutes],
@@ -590,10 +755,23 @@ export function TelemetryPage() {
               <option value="info">Info</option>
             </select>
           </div>
-          <LogBlock entries={logs.data?.logs?.map((row) => `${row.timestamp} ${row.podName} ${row.level} ${row.line}`) ?? []} />
+          {logs.data?.logs?.length ? (
+            <LogBlock entries={logs.data.logs.map((row) => `${row.timestamp} ${row.podName} ${row.level} ${row.line}`)} />
+          ) : (
+            <>
+              <p className="mb-2 text-xs text-slate-500">
+                Nothing in the log backend for this window, so these are the pods' logs read straight from Kubernetes.
+              </p>
+              <LogBlock
+                entries={(podLogs.data ?? [])
+                  .filter((item) => item.logs.trim())
+                  .map((item) => `# ${item.podName}\n${item.logs.trim()}`)}
+              />
+            </>
+          )}
         </section>
         <section className="grid gap-6 xl:grid-cols-2">
-          <div className="panel p-4">
+          <div className="panel min-w-0 p-4">
             <h2 className="mb-3 font-semibold text-white">Traces</h2>
             <DataTable
               rows={traces.data?.traces ?? []}
@@ -604,7 +782,7 @@ export function TelemetryPage() {
               ]}
             />
           </div>
-          <div className="panel p-4">
+          <div className="panel min-w-0 p-4">
             <h2 className="mb-3 font-semibold text-white">Kubernetes</h2>
             <pre className="max-h-96 overflow-auto rounded-lg bg-black/40 p-3 text-xs text-slate-300">
               {JSON.stringify(kubernetes.data ?? {}, null, 2)}
@@ -652,84 +830,364 @@ export function IncidentsPage() {
 
 export function IncidentDetailPage() {
   const { incidentId = "" } = useParams();
+  const navigate = useNavigate();
+  const auth = useAuth();
   const incident = useQuery({
     queryKey: ["incidents", incidentId],
     queryFn: () => api.incidents.get(incidentId),
+    refetchInterval: 5000,
   });
-  const startRca = useMutation({ mutationFn: () => api.rca.startForIncident(incidentId) });
+  const startRca = useMutation({
+    mutationFn: () => api.rca.startForIncident(incidentId),
+    onSuccess: (run) => navigate(`/rca-runs/${run.id}`),
+  });
   if (incident.isLoading) return <LoadingSkeleton />;
   if (incident.error) return <ErrorState message={incident.error.message} />;
   if (!incident.data) return null;
+  const data = incident.data;
+  const runs = (data.rcaRuns ?? []) as RcaRunRecord[];
+  const latest = runs[0];
   return (
     <>
       <PageHeader
-        eyebrow={incident.data.source}
-        title={incident.data.title}
-        description={incident.data.summary ?? "No summary provided"}
+        eyebrow={`${data.source} incident`}
+        title={data.title}
+        description={data.summary ?? "No summary provided"}
         actions={
-          <button className="btn btn-primary" onClick={() => startRca.mutate()}>
-            Run RCA
-          </button>
+          <PermissionGate permissions={auth?.permissions ?? []} require="rca:run">
+            <button className="btn btn-primary" disabled={startRca.isPending} onClick={() => startRca.mutate()}>
+              {startRca.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+              {runs.length ? "Run RCA again" : "Run RCA"}
+            </button>
+          </PermissionGate>
         }
       />
-      <div className="grid gap-4 md:grid-cols-3">
-        <MetricCard label="Severity" value={<StatusBadge status={incident.data.severity} />} />
-        <MetricCard label="Status" value={<StatusBadge status={incident.data.status} />} />
-        <MetricCard label="Opened" value={timeAgo(incident.data.openedAt)} />
+      {startRca.error ? <ErrorState message={startRca.error.message} /> : null}
+      <div className="grid gap-4 md:grid-cols-4">
+        <MetricCard label="Severity" value={<StatusBadge status={data.severity} />} />
+        <MetricCard label="Status" value={<StatusBadge status={data.status} />} />
+        <MetricCard label="Opened" value={timeAgo(data.openedAt)} />
+        <MetricCard label="RCA runs" value={runs.length} />
       </div>
-      <pre className="panel mt-6 overflow-auto p-4 text-xs text-slate-300">
-        {JSON.stringify(incident.data, null, 2)}
-      </pre>
+      <div className="mt-6 grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+        <section className="panel min-w-0 p-5">
+          <h2 className="font-semibold text-white">Latest analysis</h2>
+          {!latest ? (
+            <p className="mt-3 text-sm text-slate-500">No RCA has run for this incident yet.</p>
+          ) : (
+            <div className="mt-3 grid gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge status={latest.status} />
+                {latest.result?.rootCause?.confidence ? (
+                  <span className="text-xs text-slate-500">confidence {latest.result.rootCause.confidence}</span>
+                ) : null}
+              </div>
+              {latest.result ? (
+                <>
+                  <h3 className="text-lg font-semibold text-white">
+                    {latest.result.rootCause?.title ?? "Root cause not identified"}
+                  </h3>
+                  <Markdown text={latest.result.summary} />
+                </>
+              ) : latest.status === "failed" ? (
+                <p className="text-sm text-red-200">{latest.errorMessage ?? "The RCA run failed."}</p>
+              ) : (
+                <p className="flex items-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Agents are investigating
+                </p>
+              )}
+              <Link className="btn btn-primary justify-self-start" to={`/rca-runs/${latest.id}`}>
+                <MessageSquare className="h-4 w-4" />
+                Open report and chat
+              </Link>
+            </div>
+          )}
+        </section>
+        <section className="panel min-w-0 p-5">
+          <h2 className="font-semibold text-white">Affected deployment</h2>
+          {data.deployment ? (
+            <div className="mt-3 grid gap-2 text-sm text-slate-400">
+              <div>App: <span className="text-slate-200">{data.app?.displayName ?? data.app?.name}</span></div>
+              <div>Deployment: <SmallCode value={data.deployment.kubernetesDeployment} /></div>
+              <div>Image: <SmallCode value={data.deployment.image} /></div>
+              <div>Namespace: <SmallCode value={data.deployment.namespace} /></div>
+              <Link
+                className="btn mt-2 justify-self-start"
+                to={`/apps/${data.deployment.appId}/deployments/${data.deployment.id}`}
+              >
+                Open deployment
+              </Link>
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-slate-500">No deployment is linked to this incident.</p>
+          )}
+        </section>
+      </div>
+      {runs.length > 1 ? (
+        <section className="mt-6 grid gap-3">
+          <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">All RCA runs</h2>
+          <RcaRunsTable runs={runs} />
+        </section>
+      ) : null}
     </>
   );
 }
 
+const ACTIVE_RUN_STATUSES = ["pending", "queued", "running"];
+const CHAT_SUGGESTIONS = [
+  "How do I fix this?",
+  "What evidence supports this root cause?",
+  "Why does the pod keep restarting?",
+];
+
 export function RcaRunPage() {
   const { runId = "" } = useParams();
+  const queryClient = useQueryClient();
   const [message, setMessage] = useState("");
-  const run = useQuery({ queryKey: ["rca", runId], queryFn: () => api.rca.get(runId) });
-  const chat = useQuery({ queryKey: ["rca", runId, "chat"], queryFn: () => api.rca.chat.list(runId) });
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
+  const run = useQuery({
+    queryKey: ["rca", runId],
+    queryFn: () => api.rca.get(runId),
+    refetchInterval: (query) =>
+      ACTIVE_RUN_STATUSES.includes(String(query.state.data?.status)) ? 3000 : false,
+  });
+  const chat = useQuery({
+    queryKey: ["rca", runId, "chat"],
+    queryFn: () => api.rca.chat.list(runId),
+    enabled: run.data?.status === "completed",
+  });
   const send = useMutation({
-    mutationFn: () => api.rca.chat.send(runId, message),
-    onSuccess: () => setMessage(""),
+    mutationFn: (question: string) => api.rca.chat.send(runId, question),
+    onMutate: (question) => {
+      setPendingQuestion(question);
+      setMessage("");
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["rca", runId, "chat"] });
+      setPendingQuestion(null);
+    },
   });
   if (run.isLoading) return <LoadingSkeleton />;
   if (run.error) return <ErrorState message={run.error.message} />;
+  if (!run.data) return null;
+  const data = run.data;
+  const report = data.result ?? undefined;
+  const active = ACTIVE_RUN_STATUSES.includes(data.status);
+  const ask = (question: string) => {
+    if (question.trim() && !send.isPending) send.mutate(question.trim());
+  };
+
   return (
     <>
-      <PageHeader title={`RCA run ${runId.slice(0, 8)}`} description="Agent findings, final report, and follow-up chat." />
-      <div className="grid gap-5 xl:grid-cols-[1.2fr_.8fr]">
-        <section className="panel p-4">
-          <h2 className="font-semibold text-white">Report</h2>
-          <pre className="mt-3 max-h-[640px] overflow-auto rounded-lg bg-black/40 p-3 text-xs text-slate-300">
-            {JSON.stringify(run.data, null, 2)}
-          </pre>
-        </section>
-        <section className="panel flex min-h-[520px] flex-col p-4">
-          <h2 className="font-semibold text-white">RCA chat</h2>
-          <div className="mt-4 flex-1 space-y-3 overflow-auto">
-            {chat.data?.map((item, index) => (
-              <div key={index} className="panel-soft p-3 text-sm text-slate-300">
-                <div className="mb-1 text-xs uppercase tracking-widest text-violet-300">{item.role}</div>
-                {item.content}
+      <PageHeader
+        eyebrow="Root cause analysis"
+        title={
+          report?.rootCause?.title ??
+          (active ? "Investigating" : data.status === "failed" ? "RCA failed" : "Root cause not identified")
+        }
+        description={data.incident?.title ?? `Run ${data.id.slice(0, 8)}`}
+        actions={
+          <>
+            <Link className="btn" to={`/incidents/${data.incidentId}`}>Incident</Link>
+            {data.deployment ? (
+              <Link className="btn" to={`/apps/${data.deployment.appId}/deployments/${data.deploymentId}`}>
+                Deployment
+              </Link>
+            ) : null}
+          </>
+        }
+      />
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 content-start gap-5">
+          {active ? (
+            <section className="panel flex items-center gap-3 p-5 text-sm text-slate-300">
+              <Loader2 className="h-5 w-5 animate-spin text-violet-300" />
+              Investigator agents are collecting Kubernetes state, logs, metrics and config. This usually takes under a minute.
+            </section>
+          ) : null}
+          {data.status === "failed" ? (
+            <ErrorState message={data.errorMessage ?? "The RCA run failed."} />
+          ) : null}
+          {report ? (
+            <>
+              <section className="panel p-5">
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <StatusBadge status={report.status} />
+                  {report.rootCause?.confidence ? (
+                    <StatusBadge status={report.rootCause.confidence} />
+                  ) : null}
+                  {report.rootCause?.category ? (
+                    <SmallCode value={report.rootCause.category} />
+                  ) : null}
+                  <span className="ml-auto text-xs text-slate-500">{timeAgo(report.generatedAt)}</span>
+                </div>
+                <h2 className="mb-2 font-semibold text-white">Summary</h2>
+                <Markdown text={report.summary} />
+              </section>
+              {report.recommendations?.length ? (
+                <section className="panel p-5">
+                  <h2 className="mb-3 font-semibold text-white">Recommended fix</h2>
+                  <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-300">
+                    {report.recommendations.map((item, index) => (
+                      <li key={index}><Markdown text={item} /></li>
+                    ))}
+                  </ol>
+                </section>
+              ) : null}
+              {report.rootCause?.explanation ? (
+                <section className="panel p-5">
+                  <h2 className="mb-3 font-semibold text-white">Analysis</h2>
+                  <Markdown text={report.rootCause.explanation} />
+                </section>
+              ) : null}
+              {report.agentContributions?.length ? (
+                <section className="panel p-5">
+                  <h2 className="mb-3 font-semibold text-white">Investigator findings</h2>
+                  <div className="grid gap-2">
+                    {report.agentContributions.map((agent) => (
+                      <details key={agent.agent} className="panel-soft p-3">
+                        <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium text-slate-200">
+                          {humanize(agent.agent)}
+                          {agent.confidence ? <StatusBadge status={agent.confidence} /> : null}
+                          <span className="text-xs font-normal text-slate-500">
+                            {(agent.evidence ?? []).map((evidence) => evidence.source).join(", ")}
+                          </span>
+                        </summary>
+                        <div className="mt-3 grid gap-3">
+                          {(agent.evidence ?? []).length ? (
+                            <ul className="grid gap-1 text-xs text-slate-400">
+                              {(agent.evidence ?? []).map((evidence, index) => (
+                                <li key={index}>
+                                  <span className="text-slate-300">{evidence.source}:</span> {evidence.summary}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {agent.findings.map((finding, index) => (
+                            <Markdown key={index} text={finding} />
+                          ))}
+                        </div>
+                      </details>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+              {report.ruledOutCauses?.length ? (
+                <section className="panel p-5">
+                  <h2 className="mb-3 font-semibold text-white">Ruled out</h2>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-400">
+                    {report.ruledOutCauses.map((item, index) => <li key={index}>{item}</li>)}
+                  </ul>
+                </section>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+        <section className="panel flex min-h-[520px] min-w-0 flex-col p-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-7rem)]">
+          <h2 className="flex items-center gap-2 font-semibold text-white">
+            <MessageSquare className="h-4 w-4 text-violet-300" />
+            Ask the RCA agent
+          </h2>
+          <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
+            {data.status !== "completed" ? (
+              <p className="text-sm text-slate-500">Chat opens when the analysis is complete.</p>
+            ) : null}
+            {data.status === "completed" && !chat.data?.length && !pendingQuestion ? (
+              <div className="grid gap-2">
+                <p className="text-sm text-slate-500">Ask a follow-up about this incident.</p>
+                {CHAT_SUGGESTIONS.map((suggestion) => (
+                  <button key={suggestion} className="btn justify-start text-left text-sm" onClick={() => ask(suggestion)}>
+                    {suggestion}
+                  </button>
+                ))}
               </div>
+            ) : null}
+            {chat.data?.map((item, index) => (
+              <ChatBubble key={index} role={item.role} content={item.content} />
             ))}
+            {pendingQuestion ? (
+              <>
+                <ChatBubble role="user" content={pendingQuestion} />
+                <div className="flex items-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Thinking
+                </div>
+              </>
+            ) : null}
+            {send.error ? <p className="text-sm text-red-200">{send.error.message}</p> : null}
           </div>
           <form
             className="mt-4 flex gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              send.mutate();
+              ask(message);
             }}
           >
-            <input className="field" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Ask a follow-up" />
-            <button className="btn btn-primary" disabled={!message.trim()}>
+            <input
+              className="field"
+              value={message}
+              disabled={data.status !== "completed"}
+              onChange={(event) => setMessage(event.target.value)}
+              placeholder="Ask a follow-up"
+            />
+            <button className="btn btn-primary" disabled={!message.trim() || send.isPending} aria-label="Send">
               <Send className="h-4 w-4" />
             </button>
           </form>
         </section>
       </div>
     </>
+  );
+}
+
+function ChatBubble({ role, content }: { role: string; content: string }) {
+  const user = role === "user";
+  return (
+    <div className={user ? "ml-8 rounded-lg bg-violet-500/15 p-3" : "mr-4 panel-soft p-3"}>
+      <div className="mb-1 text-[11px] uppercase tracking-widest text-violet-300">{user ? "You" : "RCA agent"}</div>
+      <Markdown text={content} />
+    </div>
+  );
+}
+
+export function RcaRunsPage() {
+  const runs = useQuery({
+    queryKey: ["rca", "list"],
+    queryFn: () => api.rca.list(),
+    refetchInterval: 5000,
+  });
+  if (runs.isLoading) return <LoadingSkeleton />;
+  if (runs.error) return <ErrorState message={runs.error.message} />;
+  return (
+    <>
+      <PageHeader title="RCA runs" description="Every root cause analysis in this workspace, newest first." />
+      {runs.data?.length ? (
+        <RcaRunsTable runs={runs.data} />
+      ) : (
+        <EmptyState title="No RCA runs yet" description="Run RCA from a deployment or incident, or let incident detection start one." />
+      )}
+    </>
+  );
+}
+
+function RcaRunsTable({ runs }: { runs: RcaRunRecord[] }) {
+  return (
+    <DataTable
+      rows={runs}
+      getHref={(run) => `/rca-runs/${run.id}`}
+      columns={[
+        { key: "status", header: "Status", render: (run) => <StatusBadge status={run.status} /> },
+        {
+          key: "cause",
+          header: "Root cause",
+          render: (run) =>
+            run.result?.rootCause?.title ??
+            (run.status === "failed" ? <span className="text-red-200">{run.errorMessage}</span> : "Pending"),
+        },
+        { key: "deployment", header: "Deployment", render: (run) => run.deployment?.kubernetesDeployment ?? "" },
+        { key: "source", header: "Source", render: (run) => run.source },
+        { key: "started", header: "Started", render: (run) => timeAgo(run.createdAt) },
+      ]}
+    />
   );
 }
 
@@ -795,15 +1253,25 @@ function DeploymentsTable({
   appId: string;
   deployments: DeploymentRecord[];
 }) {
+  const liveStatuses = useQueries({
+    queries: deployments.map((deployment) => ({
+      queryKey: ["deployments", deployment.id, "status"],
+      queryFn: () => api.deployments.status(deployment.id),
+      refetchInterval: 5000,
+      enabled: deployment.status !== "deleted",
+    })),
+  });
   if (!deployments.length) {
     return <div className="text-sm text-slate-500">No deployments yet.</div>;
   }
+  const statusOf = (deployment: DeploymentRecord) =>
+    liveStatuses[deployments.indexOf(deployment)]?.data?.status ?? deployment.status;
   return (
     <DataTable
       rows={deployments}
       getHref={(deployment) => `/apps/${appId}/deployments/${deployment.id}`}
       columns={[
-        { key: "status", header: "Status", render: (deployment) => <StatusBadge status={deployment.status} /> },
+        { key: "status", header: "Status", render: (deployment) => <StatusBadge status={statusOf(deployment)} /> },
         { key: "name", header: "Kubernetes", render: (deployment) => deployment.kubernetesDeployment },
         { key: "image", header: "Image", render: (deployment) => <SmallCode value={deployment.image} /> },
         { key: "public", header: "Exposure", render: (deployment) => deployment.publicHostname ? "public" : "internal" },
@@ -824,7 +1292,7 @@ function CreateDeploymentPanel({
   const queryClient = useQueryClient();
   const form = useForm<CreateDeploymentFormValues, unknown, CreateDeploymentInput>({
     resolver: zodResolver(createDeploymentSchema),
-    defaultValues: { port: app.defaultPort ?? 8080, replicas: 1, expose: false },
+    defaultValues: { port: app.defaultPort ?? 8080, replicas: 1, expose: false, image: app.image ?? "" },
   });
   const create = useMutation({
     mutationFn: (input: CreateDeploymentInput) =>
@@ -837,14 +1305,23 @@ function CreateDeploymentPanel({
         env: parseKeyValueText(input.envText),
         secrets: parseKeyValueText(input.secretsText),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["apps", app.id, "deployments"] }),
+    onSuccess: () => {
+      form.reset({ port: app.defaultPort ?? 8080, replicas: 1, expose: false, image: app.image ?? "" });
+      setOpen(false);
+      return queryClient.invalidateQueries({ queryKey: ["apps", app.id, "deployments"] });
+    },
   });
+  const [open, setOpen] = useState(false);
   return (
     <PermissionGate permissions={permissions} require="deployments:write">
-      <details className="panel-soft p-3">
+      <details
+        className="panel-soft w-full max-w-md p-3"
+        open={open}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
         <summary className="cursor-pointer text-sm font-medium text-violet-200">Create deployment</summary>
         <form className="mt-4 grid gap-3" onSubmit={form.handleSubmit((values) => create.mutate(values))}>
-          <input className="field" {...form.register("image")} placeholder="Image override" />
+          <input className="field" {...form.register("image")} placeholder="Image, for example postgres:17" />
           <select className="field" {...form.register("buildId")}>
             <option value="">No build</option>
             {builds.filter((build) => build.status === "succeeded").map((build) => (
@@ -862,7 +1339,10 @@ function CreateDeploymentPanel({
           <textarea className="field min-h-20" {...form.register("envText")} placeholder={"KEY=value\nFEATURE=true"} />
           <textarea className="field min-h-20" {...form.register("secretsText")} placeholder={"SECRET=value"} />
           {create.error ? <p className="text-sm text-red-200">{create.error.message}</p> : null}
-          <button className="btn btn-primary justify-self-start">Deploy</button>
+          <button className="btn btn-primary justify-self-start" disabled={create.isPending}>
+            {create.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            Deploy
+          </button>
         </form>
       </details>
     </PermissionGate>
@@ -879,8 +1359,8 @@ function ResourceSection({
   action?: React.ReactNode;
 }) {
   return (
-    <section className="grid gap-3">
-      <div className="flex items-center justify-between gap-3">
+    <section className="grid min-w-0 content-start gap-3">
+      <div className="flex items-start justify-between gap-3">
         <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">{title}</h2>
         {action}
       </div>

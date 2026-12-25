@@ -91,13 +91,47 @@ export const incidentSchema = z.object({
 
 export type IncidentRecord = z.infer<typeof incidentSchema>;
 
+export type RcaEvidence = {
+  source: string;
+  summary: string;
+  signals?: Array<{ name: string; severity?: string; value?: unknown; reason?: string }>;
+  stats?: Record<string, unknown>;
+};
+
+export type RcaAgentContribution = {
+  agent: string;
+  findings: string[];
+  confidence?: string;
+  suspectedCauses?: string[];
+  evidence?: RcaEvidence[];
+};
+
+export type RcaReport = {
+  status?: string;
+  summary?: string;
+  generatedAt?: string;
+  rootCause?: {
+    title?: string | null;
+    category?: string | null;
+    confidence?: string;
+    explanation?: string;
+  };
+  recommendations?: string[];
+  ruledOutCauses?: string[];
+  limitations?: string[];
+  evidenceUsed?: RcaEvidence[];
+  agentContributions?: RcaAgentContribution[];
+};
+
 export type RcaRunRecord = {
   id: string;
   incidentId: string;
   deploymentId: string;
   status: string;
   source: string;
-  result?: unknown;
+  result?: RcaReport | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
   errorMessage?: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -154,3 +188,39 @@ export type TelemetryKubernetes = {
   healthSamples?: unknown[];
   sourceStatus?: Record<string, string>;
 };
+
+export type DeploymentLiveStatus = {
+  deploymentId: string;
+  status: string;
+  desiredReplicas?: number;
+  readyReplicas?: number;
+  unavailableReplicas?: number;
+};
+
+export type DeploymentPod = {
+  name: string;
+  phase?: string;
+  startTime?: string;
+  containers: Array<{
+    name: string;
+    image?: string;
+    ready?: boolean;
+    restartCount: number;
+    state?: Record<string, { reason?: string; message?: string; exitCode?: number }>;
+    lastState?: Record<string, { reason?: string; message?: string; exitCode?: number; finishedAt?: string }>;
+  }>;
+};
+
+export type DeploymentEvent = {
+  name?: string;
+  type?: string;
+  reason?: string;
+  message?: string;
+  count?: number;
+  involvedObject?: { kind?: string; name?: string };
+  firstTimestamp?: string;
+  lastTimestamp?: string;
+  eventTime?: string;
+};
+
+export type ChatMessage = { role: string; content: string; createdAt?: string };

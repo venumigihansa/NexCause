@@ -40,7 +40,7 @@ All RCA Platform services are configured at runtime through environment variable
 | `RCA_MAX_FOLLOWUP_ROUNDS` | No | `2` | Configuration | Uses two follow-up rounds. |
 | `RCA_MAX_VERIFIER_RETRIES` | No | `1` | Configuration | Uses one verifier retry. |
 | `RCA_LLM_PROVIDER` | No | `gemini` | Configuration | Uses Gemini. |
-| `RCA_LLM_MODEL` | No | `gemini-1.5-flash` | Configuration | Uses the default Gemini model. |
+| `RCA_LLM_MODEL` | No | `gemini-3.5-flash-lite` | Configuration | Uses the default Gemini model. |
 | `RCA_LLM_API_KEY` | Required for LLM calls | None | Secret | Service starts, but LLM-backed work cannot succeed. |
 | `LANGGRAPH_CHECKPOINT_DB_URL` | No | None | Secret | Optional checkpoint storage is disabled. |
 

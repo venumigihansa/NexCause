@@ -904,23 +904,41 @@ export class KubernetesService {
           throw new NotFoundException("A matching pod was missing its name");
         }
 
-        const logs = await this.coreApi.readNamespacedPodLog(
-          podName,
-          namespace,
-          undefined,
-          false,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          sinceSeconds,
-          tailLines,
-          true,
+        const readLogs = async (previous: boolean) => {
+          const logs = await this.coreApi.readNamespacedPodLog(
+            podName,
+            namespace,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            previous || undefined,
+            previous ? undefined : sinceSeconds,
+            tailLines,
+            true,
+          );
+          return logs.body ?? "";
+        };
+
+        // A crash-looping container waits in back-off with no output, so the
+        // crashed (previous) container's logs carry the actual error.
+        const hasRestarts = (pod.status?.containerStatuses ?? []).some(
+          (container) => container.restartCount > 0,
         );
+        const [previous, current] = await Promise.all([
+          hasRestarts ? readLogs(true).catch(() => "") : Promise.resolve(""),
+          readLogs(false).catch((error: unknown) =>
+            `error reading logs: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        ]);
+        const logs = previous
+          ? `--- previous container (crashed) ---\n${previous}${current ? `\n--- current container ---\n${current}` : ""}`
+          : current;
 
         return {
           podName,
-          logs: logs.body,
+          logs,
         };
       }),
     );

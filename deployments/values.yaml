@@ -112,7 +112,7 @@ rca-agent:
     RCA_AGENT_POLL_ENABLED: "true"
     RCA_AGENT_POLL_INTERVAL_SECONDS: "10"
     RCA_LLM_PROVIDER: gemini
-    RCA_LLM_MODEL: gemini-1.5-flash
+    RCA_LLM_MODEL: gemini-3.5-flash-lite
     RCA_LLM_TIMEOUT_SECONDS: "30"
 
 mcp-server:

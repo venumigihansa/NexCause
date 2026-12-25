@@ -11,7 +11,7 @@ data:
   RCA_MAX_FOLLOWUP_ROUNDS: "2"
   RCA_MAX_VERIFIER_RETRIES: "1"
   RCA_LLM_PROVIDER: "gemini"
-  RCA_LLM_MODEL: "gemini-1.5-flash"
+  RCA_LLM_MODEL: "gemini-3.5-flash-lite"
 ---
 apiVersion: apps/v1
 kind: Deployment

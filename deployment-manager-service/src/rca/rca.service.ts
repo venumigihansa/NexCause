@@ -141,6 +141,18 @@ export class RcaService {
     });
   }
 
+  // Lists the workspace's most recent RCA runs, newest first.
+  async findRecent(limit = 50) {
+    return this.prisma.rcaRun.findMany({
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      include: {
+        incident: true,
+        deployment: true,
+      },
+    });
+  }
+
   // Returns one RCA run with incident and deployment metadata.
   async findOne(id: string) {
     const run = await this.prisma.rcaRun.findUnique({

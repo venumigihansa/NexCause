@@ -19,7 +19,7 @@ const navItems = [
   { to: "/", label: "Dashboard", icon: Gauge },
   { to: "/apps", label: "Apps", icon: Boxes },
   { to: "/incidents", label: "Incidents", icon: ShieldAlert },
-  { to: "/rca-runs/latest", label: "RCA Runs", icon: GitBranch },
+  { to: "/rca-runs", label: "RCA Runs", icon: GitBranch },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -68,7 +68,7 @@ export function AppShell({ routeError = false }: { routeError?: boolean }) {
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
-                to={item.to === "/rca-runs/latest" ? "/incidents" : item.to}
+                to={item.to}
                 end={item.to === "/"}
                 className={({ isActive }) =>
                   [
